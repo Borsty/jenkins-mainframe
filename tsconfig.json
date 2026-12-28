@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "tests", "build.ts"]
+  "include": ["src/main/js", "src/test/js", "build.ts"]
 }

@@ -1,13 +1,23 @@
-// Bundles everything into one HTML file that also works from file://
+// Makes the script of the plugin, and the demo as one HTML file that also works from file://
 import { build } from 'esbuild';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
-const result = await build({ entryPoints: ['src/main.ts'], bundle: true, minify: true, write: false });
-const script = result.outputFiles[0].text.replaceAll('</script', '<\\/script');
-const page = await readFile('src/index.html', 'utf8');
+const WEBAPP = 'src/main/webapp';
+
+async function bundle(entry: string): Promise<string> {
+  const result = await build({ entryPoints: [entry], bundle: true, minify: true, write: false });
+  return result.outputFiles[0].text;
+}
+
+await writeFile(`${WEBAPP}/mainframe.js`, await bundle('src/main/js/live.ts'));
+
+const script = (await bundle('src/main/js/demo-page.ts')).replaceAll('</script', '<\\/script');
+const style = await readFile(`${WEBAPP}/mainframe.css`, 'utf8');
+const page = await readFile('src/main/js/demo.html', 'utf8');
 await mkdir('dist', { recursive: true });
 await writeFile(
   'dist/mainframe.html',
-  page.replace('<!-- script -->', () => `<script>${script}</script>`),
+  page
+    .replace('<!-- style -->', () => `<style>${style}</style>`)
+    .replace('<!-- script -->', () => `<script>${script}</script>`),
 );
-console.log(`dist/mainframe.html, ${Math.round(script.length / 1024)} KB of script`);

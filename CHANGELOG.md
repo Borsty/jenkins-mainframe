@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2
+
+- Now a Jenkins plugin with real data, at `/mainframe/`
+- Shows schedule, queue, approvals, locks, stages, executors and what the steps use
+- Everybody sees only the jobs they may read
+
 ## v0.1
 
 - Demo of the dashboard with invented builds, not a Jenkins plugin yet

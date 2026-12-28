@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Demo, type Load } from '../src/demo.ts';
+import { Demo, type Load } from '../../main/js/demo.ts';
 
 const START = Date.UTC(2026, 0, 5, 10);
 

@@ -1,5 +1,15 @@
+target
+node
 node_modules
 dist
+work
+
+# made by build.ts
+src/main/webapp/mainframe.js
+
+# IntelliJ IDEA project files
+*.iml
+.idea
 
 # local notes
 CLAUDE.md

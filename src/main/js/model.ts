@@ -1,4 +1,4 @@
-// What the page asks the server for every two seconds. The demo produces the same data.
+// What the page asks the server for every two seconds, see Snapshot.java. The demo produces the same data.
 // All times are milliseconds since the epoch.
 
 export interface Snapshot {
@@ -9,7 +9,7 @@ export interface Snapshot {
   targets: Target[];
   /** The newest events, oldest first. The page ignores those it already knows. */
   events: BuildEvent[];
-  /** How many people have this page or a build page open. Never who. */
+  /** How many pages like this one are open. Never who looks at them. */
   viewers: number;
 }
 
@@ -22,12 +22,13 @@ export interface Planned {
 export interface Build {
   id: string;
   job: string;
+  /** 0 as long as it has none. */
   number: number;
 }
 
 export interface Waiting extends Build {
   since: number;
-  kind: 'agent' | 'lock' | 'input';
+  kind: 'agent' | 'lock' | 'input' | 'other';
   reason: string;
   /** IDs of the builds that have what this one needs. */
   blockedBy: string[];

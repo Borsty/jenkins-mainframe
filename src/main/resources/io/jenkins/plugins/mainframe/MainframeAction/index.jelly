@@ -1,0 +1,25 @@
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler">
+  <st:contentType value="text/html;charset=UTF-8"/>
+  <j:new var="h" className="hudson.Functions"/>
+  ${h.initPageVariables(context)}
+  <j:set var="files" value="${resURL}/plugin/mainframe"/>
+  <j:out value="&lt;!DOCTYPE html>"/>
+  <html lang="en">
+    <head>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
+      <title>Jenkins Mainframe</title>
+      <link rel="stylesheet" href="${files}/mainframe.css"/>
+      <script src="${files}/mainframe.js" defer="defer"/>
+    </head>
+    <body data-snapshot="${rootURL}/${it.urlName}/snapshot">
+      <canvas role="img" aria-label="Live view of planned, waiting and running builds"/>
+      <div id="screen"/>
+      <nav>
+        <a href="${rootURL}/">Jenkins</a>
+        <button id="effects" title="Key E"/>
+        <button id="fullscreen" title="Key F">fullscreen</button>
+      </nav>
+    </body>
+  </html>
+</j:jelly>

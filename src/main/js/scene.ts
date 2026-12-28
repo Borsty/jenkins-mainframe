@@ -1,5 +1,5 @@
 // Draws the snapshots. Everything is laid out for a height of 1080 and scaled to the screen.
-import type { BuildEvent, BuildNode, Planned, Running, Snapshot, Target, Waiting } from './model.ts';
+import type { Build, BuildEvent, BuildNode, Planned, Running, Snapshot, Target, Waiting } from './model.ts';
 
 const GREEN = '#3dff8f';
 const AMBER = '#ffc247';
@@ -14,6 +14,7 @@ const FONT = "ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace";
 const TOP = 150;
 const TICKER_LINES = 4;
 const TICKER_HEIGHT = 150;
+const CELLS_PER_LINE = 4;
 const COMET_SECONDS = 0.9;
 
 const EVENT_LOOK: Record<BuildEvent['kind'], { color: string; sign: string }> = {
@@ -60,6 +61,8 @@ interface Flash {
 
 export class Scene {
   effects = true;
+  /** Why there is no new data, empty if all is well. */
+  trouble = '';
   private readonly ctx: CanvasRenderingContext2D;
   private snap!: Snapshot;
   private received = 0;
@@ -306,16 +309,29 @@ export class Scene {
       }
       return;
     }
-    // Many nodes: one line each
-    const line = Math.max(16, Math.min(44, height / nodes.length));
-    const shown = nodes.slice(0, Math.floor(height / line + 0.001));
-    this.hiddenNodes = nodes.length - shown.length;
-    shown.forEach((node, n) => {
-      const y = TOP + n * line;
-      const cell = (w - 80) / node.executors.length;
-      const slots = node.executors.map((_, i) => ({ x: x + 80 + i * cell, y, w: cell - 5, h: line - 5 }));
+    // Many executors: small cells, one line or more for each node
+    const linesOf = (node: BuildNode) => Math.max(1, Math.ceil(node.executors.length / CELLS_PER_LINE));
+    const lines = nodes.reduce((sum, n) => sum + linesOf(n), 0);
+    const line = Math.max(16, Math.min(44, height / lines));
+    const most = Math.min(CELLS_PER_LINE, Math.max(...nodes.map((n) => n.executors.length)));
+    const cell = (w - 80) / most;
+    let y = TOP;
+    for (const node of nodes) {
+      const h = linesOf(node) * line;
+      if (y + h > this.bottom + 1) {
+        this.hiddenNodes++;
+        continue;
+      }
+      const top = y;
+      const slots = node.executors.map((_, i) => ({
+        x: x + 80 + (i % CELLS_PER_LINE) * cell,
+        y: top + Math.floor(i / CELLS_PER_LINE) * line,
+        w: cell - 5,
+        h: line - 5,
+      }));
       this.racks.push({ node, rect: { x, y, w, h: line - 5 }, slots, dense: true });
-    });
+      y += h;
+    }
   }
 
   // --- drawing helpers ---
@@ -429,7 +445,15 @@ export class Scene {
     this.count(waiting.x + 130, `${snap.waiting.length}`, note, snap.waiting.length ? AMBER : MUTED);
     const right = targets.x + targets.w;
     this.text(clock(this.now), right, 42, 34, TEXT, Infinity, true);
-    this.text(`${snap.viewers} watching`, right, 74, 15, MUTED, Infinity, true);
+    this.text(
+      this.trouble || `${snap.viewers} watching`,
+      right,
+      74,
+      15,
+      this.trouble ? RED : MUTED,
+      Infinity,
+      true,
+    );
 
     const titles: [Rect | { x: number; w: number }, string][] = [
       [planned, 'PLANNED'],
@@ -532,14 +556,7 @@ export class Scene {
           );
         }
         const time = duration(waited);
-        this.text(
-          `‖ ${build.job} #${build.number}`,
-          x + 14,
-          y + 23,
-          20,
-          TEXT,
-          w - 40 - this.widthOf(time, 20),
-        );
+        this.text(`‖ ${title(build)}`, x + 14, y + 23, 20, TEXT, w - 40 - this.widthOf(time, 20));
         this.text(time, x + w - 14, y + 23, 20, AMBER, Infinity, true);
         this.text(build.reason, x + 14, y + 51, 16, AMBER, w - 28);
       });
@@ -605,7 +622,7 @@ export class Scene {
     }
     const time = duration(elapsed);
     const taken = this.widthOf(time, 17) + 36;
-    this.text(`▸ ${build.job} #${build.number}`, x + 12, y + h * 0.32, 18, TEXT, w - taken);
+    this.text(`▸ ${title(build)}`, x + 12, y + h * 0.32, 18, TEXT, w - taken);
     this.text(time, x + w - 12, y + h * 0.32, 17, GREEN, Infinity, true);
     this.text(build.stage, x + 12, y + h * 0.73, 15, GREEN, w - 130);
     if (build.viewers) {
@@ -713,6 +730,11 @@ function onCurve(a: Point, b: Point, t: number): Point {
   const mix = (p0: number, p1: number, p2: number, p3: number) =>
     s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
   return { x: mix(a.x, a.x + bend, b.x - bend, b.x), y: mix(a.y, a.y, b.y, b.y) };
+}
+
+/** A build in the queue has no number yet. */
+function title({ job, number }: Build): string {
+  return number ? `${job} #${number}` : job;
 }
 
 function duration(ms: number): string {
