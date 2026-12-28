@@ -3,6 +3,9 @@
 ## v0.3
 
 - The schedule is now a short list below the queue, more room for waiting and running builds
+- Progress bars full of energy, the closer to the end the stronger
+- Starting agents show it, and come to life when they are online
+- The whole screen shakes when a build fails
 
 ## v0.2
 

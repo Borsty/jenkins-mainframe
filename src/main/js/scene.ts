@@ -1,4 +1,5 @@
 // Draws the snapshots. Everything is laid out for a height of 1080 and scaled to the screen.
+import { awakening, charging, energy, opening, scanner } from './effects.ts';
 import type { Build, BuildEvent, BuildNode, Planned, Running, Snapshot, Target, Waiting } from './model.ts';
 
 const GREEN = '#3dff8f';
@@ -14,6 +15,9 @@ const FONT = "ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace";
 const TOP = 150;
 const TICKER_LINES = 4;
 const TICKER_HEIGHT = 150;
+const WAKE_SECONDS = 2.2;
+const BOOT_LINES = ['connecting', 'loading agent', 'checking workspace', 'charging executors'];
+const MOST_SPARKS = 400;
 const MOST_PLANNED = 4;
 const PLANNED_ROW = 32;
 const CELLS_PER_LINE = 4;
@@ -54,6 +58,12 @@ interface Spark extends Point {
   age: number;
   color: string;
 }
+interface Rack {
+  node: BuildNode;
+  rect: Rect;
+  slots: Rect[];
+  dense: boolean;
+}
 interface Flash {
   rect: Rect;
   color: string;
@@ -78,6 +88,9 @@ export class Scene {
   private ticker: { event: BuildEvent; age: number }[] = [];
   private lastEvent = -1;
   private shake = 0;
+  private frameSeconds = 0;
+  /** Seconds since each node came online. */
+  private readonly awake = new Map<string, number>();
   private glitch = 0;
   private lastShake = -10;
 
@@ -90,6 +103,7 @@ export class Scene {
 
   update(snap: Snapshot): void {
     const first = !this.snap;
+    this.wake(first ? snap.nodes : this.snap.nodes, snap.nodes);
     this.snap = snap;
     this.received = performance.now();
     const fresh: typeof this.ticker = [];
@@ -108,6 +122,7 @@ export class Scene {
 
   draw(seconds: number): void {
     this.time += seconds;
+    this.frameSeconds = seconds;
     this.resize();
     this.move(seconds);
     const { ctx } = this;
@@ -122,6 +137,7 @@ export class Scene {
     this.targetColumn();
     this.overlays();
     this.tickerLines();
+    if (this.effects && this.shake > 0) this.alarm();
     if (this.effects && this.glitch > 0) this.tear();
   }
 
@@ -146,8 +162,8 @@ export class Scene {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#030806';
     ctx.fillRect(0, 0, w, h);
-    const shift = this.effects && this.shake > 0 ? Math.sin(this.time * 90) * 5 * this.shake : 0;
-    ctx.setTransform(scale, 0, 0, scale, shift * scale, (h - 1080 * scale) / 2);
+    if (this.effects && this.shake > 0) this.quake(w, h, scale);
+    ctx.transform(scale, 0, 0, scale, 0, (h - 1080 * scale) / 2);
     const width = w / scale;
     if (width !== this.width) {
       this.width = width;
@@ -156,6 +172,34 @@ export class Scene {
     ctx.textBaseline = 'middle';
     ctx.font = `100px ${FONT}`;
     this.charWidth = ctx.measureText('M').width / 100;
+  }
+
+  /** The whole picture jumps and tilts, and calms down again. */
+  private quake(w: number, h: number, scale: number): void {
+    const { ctx, time } = this;
+    const strength = this.shake ** 2;
+    const jump = 16 * strength * scale;
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(Math.sin(time * 47) * 0.011 * strength);
+    ctx.translate(
+      -w / 2 + (Math.sin(time * 71) + Math.sin(time * 113)) * jump,
+      -h / 2 + (Math.sin(time * 83) + Math.sin(time * 127)) * jump * 0.7,
+    );
+  }
+
+  /** Red light from the edges, once and fading. It does not flicker. */
+  private alarm(): void {
+    const { ctx, width } = this;
+    const light = ctx.createRadialGradient(width / 2, 540, 420, width / 2, 540, width * 0.62);
+    light.addColorStop(0, 'rgba(255, 40, 60, 0)');
+    light.addColorStop(1, `rgba(255, 40, 60, ${0.5 * this.shake})`);
+    ctx.fillStyle = light;
+    ctx.fillRect(-60, -60, width + 120, 1200);
+  }
+
+  private wake(before: BuildNode[], now: BuildNode[]): void {
+    const online = new Set(before.filter((n) => n.online).map((n) => n.name));
+    for (const node of now) if (node.online && !online.has(node.name)) this.awake.set(node.name, 0);
   }
 
   private celebrate(event: BuildEvent): void {
@@ -174,8 +218,8 @@ export class Scene {
         this.sparks.push({ x: x + Math.random() * w, y: y + h / 2, vx, vy, age: 0, color });
       }
     }
-    // Never more often than every three seconds: flicker can trigger seizures.
-    if (this.time - this.lastShake < 3) return;
+    // Never more often than every four seconds: flicker can trigger seizures.
+    if (this.time - this.lastShake < 4) return;
     if (event.kind === 'failure') this.shake = 1;
     else if (event.kind === 'fixed') this.glitch = 1;
     else return;
@@ -183,10 +227,14 @@ export class Scene {
   }
 
   private move(seconds: number): void {
-    this.shake = Math.max(0, this.shake - seconds * 2.5);
+    this.shake = Math.max(0, this.shake - seconds * 0.9);
     this.glitch = Math.max(0, this.glitch - seconds * 2);
     for (const place of this.places.values()) place.age += seconds;
     for (const line of this.ticker) line.age += seconds;
+    for (const [name, age] of this.awake) {
+      if (age > WAKE_SECONDS) this.awake.delete(name);
+      else this.awake.set(name, age + seconds);
+    }
     for (const list of [this.comets, this.sparks, this.flashes]) for (const item of list) item.age += seconds;
     for (const s of this.sparks) {
       s.x += s.vx * seconds;
@@ -211,7 +259,7 @@ export class Scene {
   // --- layout ---
 
   private readonly goals = new Map<string, Rect>();
-  private racks: { node: BuildNode; rect: Rect; slots: Rect[]; dense: boolean }[] = [];
+  private racks: Rack[] = [];
   private hiddenNodes = 0;
   private shownWaiting: Waiting[] = [];
   private shownPlanned: Planned[] = [];
@@ -343,6 +391,7 @@ export class Scene {
     color: string,
     room = Infinity,
     right = false,
+    halo = false,
   ): void {
     const { ctx } = this;
     const max = Math.floor(room / (size * this.charWidth) + 0.01);
@@ -351,6 +400,12 @@ export class Scene {
     ctx.font = `${size}px ${FONT}`;
     ctx.fillStyle = color;
     ctx.textAlign = right ? 'right' : 'left';
+    if (halo) {
+      ctx.strokeStyle = '#04120b';
+      ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(shown, x, y);
+    }
     ctx.fillText(shown, x, y);
   }
 
@@ -571,29 +626,54 @@ export class Scene {
   }
 
   private runningColumn(): void {
-    for (const { node, rect, slots, dense } of this.racks) {
-      if (!dense) this.box(rect, node.online ? LINE : '#3a3a3a', '#040d08');
-      const state = node.online ? node.label : 'offline';
-      const y = dense ? rect.y + rect.h / 2 : rect.y + 16;
-      this.text(
-        node.name,
-        rect.x + (dense ? 0 : 10),
-        y,
-        dense ? 14 : 16,
-        node.online ? TEXT : MUTED,
-        dense ? 76 : 300,
-      );
-      if (!dense) this.text(state, rect.x + rect.w - 10, y, 15, MUTED, 200, true);
-      node.executors.forEach((build, i) => {
-        const place = build && this.places.get(build.id);
-        if (build && place && place.age >= 0)
-          this.alpha(place.age * 4, () => this.runningBuild(build, place, dense));
-        else this.idle(slots[i], node.online, dense);
-      });
+    for (const rack of this.racks) {
+      const { node, rect, slots } = rack;
+      const seed = numberOf(node.name);
+      const area = rack.dense ? { ...rect, x: rect.x - 4 } : rect;
+      const t = (this.awake.get(node.name) ?? WAKE_SECONDS) / WAKE_SECONDS;
+      if (!this.effects || t >= 1) {
+        this.rack(rack);
+        if (this.effects && node.starting) charging(this.ctx, area, this.time, seed);
+        continue;
+      }
+      const open = opening(area, t);
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(open.x, open.y, open.w, open.h);
+      this.ctx.clip();
+      this.rack(rack);
+      this.ctx.restore();
+      awakening(this.ctx, area, slots, t, this.time, seed);
     }
     const { running } = this.columns;
     if (this.hiddenNodes)
       this.text(`+ ${this.hiddenNodes} more nodes`, running.x, this.bottom + 8, 15, MUTED);
+  }
+
+  private rack({ node, rect, slots, dense }: Rack): void {
+    if (!dense) this.box(rect, node.online ? LINE : '#3a3a3a', '#040d08');
+    const state = node.online ? node.label : node.starting ? 'starting' : 'offline';
+    const color = node.online ? TEXT : node.starting ? GREEN : MUTED;
+    const y = dense ? rect.y + rect.h / 2 : rect.y + 16;
+    this.text(node.name, rect.x + (dense ? 0 : 10), y, dense ? 14 : 16, color, dense ? 76 : 300);
+    if (!dense) this.text(state, rect.x + rect.w - 10, y, 15, node.starting ? GREEN : MUTED, 200, true);
+    node.executors.forEach((build, i) => {
+      const place = build && this.places.get(build.id);
+      if (build && place && place.age >= 0)
+        this.alpha(place.age * 4, () => this.runningBuild(build, place, dense));
+      else if (node.starting && !dense) this.boot(slots[i], i);
+      else this.idle(slots[i], node.online, dense);
+    });
+  }
+
+  /** What a computer says while it starts, typed letter by letter. */
+  private boot({ x, y, w, h }: Rect, line: number): void {
+    this.ctx.strokeStyle = LINE;
+    this.ctx.lineWidth = 1;
+    this.ctx.strokeRect(x, y, w, h);
+    const text = BOOT_LINES[line % BOOT_LINES.length];
+    const typed = this.effects ? Math.floor((this.time * 22 - line * 9) % (text.length + 45)) : text.length;
+    this.text('> ' + text.slice(0, Math.max(0, typed)), x + 12, y + h / 2, 15, GREEN, w - 20);
   }
 
   private idle({ x, y, w, h }: Rect, online: boolean, dense: boolean): void {
@@ -610,27 +690,49 @@ export class Scene {
     const progress = build.estimated ? Math.min(1, elapsed / build.estimated) : 0;
     const blocks = this.shownWaiting.some((w) => w.kind === 'lock' && w.blockedBy[0] === build.id);
     this.box(place, blocks ? AMBER : GREEN, '#06180f');
-    ctx.fillStyle = GREEN;
-    this.alpha(0.2, () => ctx.fillRect(x, y, w * progress, h));
-    if (this.effects && progress > 0) {
-      this.alpha(0.55 + 0.45 * Math.sin(this.time * 5), () => ctx.fillRect(x + w * progress - 2, y, 3, h));
+    const seed = numberOf(build.id);
+    if (!this.effects) {
+      ctx.fillStyle = GREEN;
+      this.alpha(0.2, () => ctx.fillRect(x, y, w * progress, h));
+    } else if (progress > 0) {
+      energy(ctx, place, progress, this.time, seed);
+      this.emit(x + w * progress, y, h, progress);
+    } else {
+      scanner(ctx, place, this.time, seed);
     }
     if (dense) {
       if (h >= 14) {
         const fitting = (w - 10) / (build.job.length * this.charWidth);
-        this.text(build.job, x + 6, y + h / 2, Math.min(14, h - 3, Math.max(11, fitting)), TEXT, w - 10);
+        this.text(
+          build.job,
+          x + 6,
+          y + h / 2,
+          Math.min(14, h - 3, Math.max(11, fitting)),
+          TEXT,
+          w - 10,
+          false,
+          true,
+        );
       }
       return;
     }
     const time = duration(elapsed);
     const taken = this.widthOf(time, 17) + 36;
-    this.text(`▸ ${title(build)}`, x + 12, y + h * 0.32, 18, TEXT, w - taken);
-    this.text(time, x + w - 12, y + h * 0.32, 17, GREEN, Infinity, true);
-    this.text(build.stage, x + 12, y + h * 0.73, 15, GREEN, w - 130);
+    this.text(`▸ ${title(build)}`, x + 12, y + h * 0.32, 18, TEXT, w - taken, false, true);
+    this.text(time, x + w - 12, y + h * 0.32, 17, GREEN, Infinity, true, true);
+    this.text(build.stage, x + 12, y + h * 0.73, 15, GREEN, w - 130, false, true);
     if (build.viewers) {
       this.eye(x + w - 36, y + h * 0.73);
       this.text(`${build.viewers}`, x + w - 12, y + h * 0.73, 15, CYAN, Infinity, true);
     }
+  }
+
+  /** Sparks from the front edge, the more the closer the build is to its end. */
+  private emit(x: number, y: number, h: number, progress: number): void {
+    if (this.sparks.length > MOST_SPARKS || Math.random() > this.frameSeconds * 14 * progress ** 2) return;
+    const color = Math.random() < 0.5 ? GREEN : TEXT;
+    const vx = 30 + Math.random() * 130 * progress;
+    this.sparks.push({ x, y: y + Math.random() * h, vx, vy: -40 - Math.random() * 90, age: 0.3, color });
   }
 
   private eye(x: number, y: number): void {

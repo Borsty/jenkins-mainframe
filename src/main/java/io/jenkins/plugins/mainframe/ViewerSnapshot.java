@@ -65,7 +65,7 @@ final class ViewerSnapshot {
         for (Work work : node.executors()) {
             executors.add(work == null ? null : running(work));
         }
-        return new Snapshot.BuildNode(node.name(), node.label(), node.online(), executors);
+        return new Snapshot.BuildNode(node.name(), node.label(), node.online(), node.starting(), executors);
     }
 
     private Snapshot.Running running(Work work) {

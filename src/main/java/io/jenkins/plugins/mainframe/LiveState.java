@@ -73,7 +73,7 @@ public class LiveState {
             BuildRef holder,
             List<String> blockers) {}
 
-    record NodeState(String name, String label, boolean online, List<Work> executors) {}
+    record NodeState(String name, String label, boolean online, boolean starting, List<Work> executors) {}
 
     private record TargetUse(long last, Set<String> jobs) {}
 
@@ -152,7 +152,8 @@ public class LiveState {
                 work.add(work(executor, computer, branchesUsed));
             }
             String label = node == null ? "" : node.getLabelString();
-            return new NodeState(computer.getDisplayName(), label, computer.isOnline(), work);
+            boolean online = computer.isOnline();
+            return new NodeState(computer.getDisplayName(), label, online, !online && computer.isConnecting(), work);
         }
 
         private Work work(Executor executor, Computer computer, Map<Run<?, ?>, Integer> branchesUsed) {

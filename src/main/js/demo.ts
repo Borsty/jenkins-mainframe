@@ -306,7 +306,7 @@ export class Demo {
     return { ...base, kind: 'agent', reason, blockedBy: busy.map((b) => b.id) };
   }
 
-  private node({ name, label, online, slots }: DemoNode): BuildNode {
+  private node({ name, label, online, returns, slots }: DemoNode): BuildNode {
     const executors = slots.map((b) => {
       if (!b) return null;
       const stage = b.job.stages[b.stage];
@@ -323,7 +323,8 @@ export class Demo {
         viewers,
       };
     });
-    return { name, label, online, executors };
+    const starting = !online && returns - this.now < 12_000;
+    return { name, label, online, starting, executors };
   }
 
   private log(kind: BuildEvent['kind'], text: string, build?: DemoBuild): void {

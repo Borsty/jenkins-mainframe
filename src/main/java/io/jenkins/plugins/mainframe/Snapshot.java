@@ -16,7 +16,8 @@ record Snapshot(
 
     record Waiting(String id, String job, int number, long since, String kind, String reason, List<String> blockedBy) {}
 
-    record BuildNode(String name, String label, boolean online, List<Running> executors) {}
+    /** @param starting not online yet, but Jenkins is connecting to it */
+    record BuildNode(String name, String label, boolean online, boolean starting, List<Running> executors) {}
 
     record Running(
             String id,

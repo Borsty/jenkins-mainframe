@@ -48,6 +48,8 @@ export interface BuildNode {
   name: string;
   label: string;
   online: boolean;
+  /** Not online yet, but on its way. */
+  starting: boolean;
   executors: (Running | null)[];
 }
 
