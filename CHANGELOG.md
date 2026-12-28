@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3
+
+- The schedule is now a short list below the queue, more room for waiting and running builds
+
 ## v0.2
 
 - Now a Jenkins plugin with real data, at `/mainframe/`

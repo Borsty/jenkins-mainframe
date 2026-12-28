@@ -14,6 +14,8 @@ const FONT = "ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace";
 const TOP = 150;
 const TICKER_LINES = 4;
 const TICKER_HEIGHT = 150;
+const MOST_PLANNED = 4;
+const PLANNED_ROW = 32;
 const CELLS_PER_LINE = 4;
 const COMET_SECONDS = 0.9;
 
@@ -114,7 +116,7 @@ export class Scene {
     if (this.effects) this.rain();
     this.header();
     this.links();
-    this.plannedColumn();
+    this.plannedRows();
     this.waitingColumn();
     this.runningColumn();
     this.targetColumn();
@@ -217,12 +219,7 @@ export class Scene {
   private get columns() {
     const w = this.width;
     const at = (from: number, to: number) => ({ x: w * from, w: w * (to - from) });
-    return {
-      planned: at(0.022, 0.185),
-      waiting: at(0.23, 0.475),
-      running: at(0.535, 0.79),
-      targets: at(0.862, 0.978),
-    };
+    return { waiting: at(0.022, 0.36), running: at(0.43, 0.77), targets: at(0.85, 0.978) };
   }
 
   private get bottom(): number {
@@ -231,20 +228,21 @@ export class Scene {
 
   private layout(immediately: boolean): void {
     if (!this.snap) return;
-    const { planned, waiting, running } = this.columns;
+    const { waiting, running } = this.columns;
     const seen = new Map<string, { rect: Rect; column: Place['column']; job: string }>();
 
-    this.shownPlanned = this.snap.planned.slice(0, Math.floor((this.bottom - TOP) / 58));
-    this.shownPlanned.forEach((p, i) =>
-      seen.set(`plan:${p.job}`, {
-        rect: { ...planned, y: TOP + i * 58, h: 48 },
-        column: 'planned',
-        job: p.job,
-      }),
-    );
-
-    const fits = Math.floor((this.bottom - TOP) / 82);
+    // The schedule comes below the queue, and makes room when much waits.
     const all = this.snap.waiting;
+    const cards = (rows: number) => Math.floor((this.bottom - TOP - plannedHeight(rows)) / 82);
+    const most = Math.min(MOST_PLANNED, this.snap.planned.length);
+    const rows = all.length > cards(most) ? Math.min(2, most) : most;
+    this.shownPlanned = this.snap.planned.slice(0, rows);
+    this.shownPlanned.forEach((p, i) => {
+      const y = this.bottom - (rows - i) * PLANNED_ROW;
+      seen.set(`plan:${p.job}`, { rect: { ...waiting, y, h: PLANNED_ROW }, column: 'planned', job: p.job });
+    });
+
+    const fits = cards(rows);
     this.shownWaiting = all.slice(0, all.length > fits ? fits - 1 : fits);
     this.shownWaiting.forEach((b, i) =>
       seen.set(b.id, { rect: { ...waiting, y: TOP + i * 82, h: 72 }, column: 'waiting', job: b.job }),
@@ -268,9 +266,9 @@ export class Scene {
       if (!immediately && column !== 'planned') {
         const from = old ?? this.origin(job, waiting);
         const color = column === 'waiting' ? AMBER : GREEN;
-        // Back from an executor to the queue: leave on the left side
-        const start = { x: old?.column === 'running' ? from.x : from.x + from.w, y: from.y + from.h / 2 };
-        const end = { x: old?.column === 'running' ? rect.x + rect.w : rect.x, y: rect.y + rect.h / 2 };
+        const back = old?.column === 'running'; // from an executor to the queue again
+        const start = { x: back ? from.x : from.x + from.w, y: from.y + from.h / 2 };
+        const end = { x: back ? rect.x + rect.w : rect.x, y: rect.y + rect.h / 2 };
         if (this.effects) {
           this.comets.push({ from: start, to: end, color, age: 0 });
           place.age = -COMET_SECONDS;
@@ -284,7 +282,8 @@ export class Scene {
   /** Where a new build comes from: its row in the schedule, or the edge of the queue for a commit. */
   private origin(job: string, waiting: { x: number }): Rect {
     const row = this.places.get(`plan:${job}`);
-    return row ?? { x: waiting.x - 60, y: TOP + Math.random() * 400, w: 0, h: 0 };
+    if (row) return { ...row, w: 0 };
+    return { x: waiting.x - 60, y: TOP + Math.random() * 400, w: 0, h: 0 };
   }
 
   private layoutRacks({ x, w }: { x: number; w: number }): void {
@@ -424,14 +423,14 @@ export class Scene {
 
   private header(): void {
     const { ctx, snap } = this;
-    const { planned, waiting, running, targets } = this.columns;
+    const { waiting, running, targets } = this.columns;
     if (this.effects) {
       ctx.shadowColor = GREEN;
       ctx.shadowBlur = 24;
     }
-    this.text('JENKINS//MAINFRAME', planned.x, 48, 34, GREEN);
+    this.text('JENKINS//MAINFRAME', waiting.x, 48, 34, GREEN);
     ctx.shadowBlur = 0;
-    const cursor = planned.x + this.widthOf('JENKINS//MAINFRAME ', 34);
+    const cursor = waiting.x + this.widthOf('JENKINS//MAINFRAME ', 34);
     if (this.time % 1.2 < 0.7) {
       ctx.fillStyle = GREEN;
       ctx.fillRect(cursor - 10, 33, 16, 30);
@@ -439,10 +438,10 @@ export class Scene {
 
     const executors = snap.nodes.filter((n) => n.online).flatMap((n) => n.executors);
     const busy = executors.filter(Boolean).length;
-    this.count(running.x, `${busy}/${executors.length}`, 'executors busy', GREEN);
     const longest = snap.waiting[0];
     const note = longest ? `waiting, longest ${duration(this.now - longest.since)}` : 'waiting';
-    this.count(waiting.x + 130, `${snap.waiting.length}`, note, snap.waiting.length ? AMBER : MUTED);
+    const end = this.count(cursor + 60, `${snap.waiting.length}`, note, snap.waiting.length ? AMBER : MUTED);
+    this.count(Math.max(running.x, end + 40), `${busy}/${executors.length}`, 'executors busy', GREEN);
     const right = targets.x + targets.w;
     this.text(clock(this.now), right, 42, 34, TEXT, Infinity, true);
     this.text(
@@ -455,23 +454,24 @@ export class Scene {
       true,
     );
 
-    const titles: [Rect | { x: number; w: number }, string][] = [
-      [planned, 'PLANNED'],
-      [waiting, 'WAITING'],
-      [running, 'RUNNING'],
-      [targets, 'USING'],
-    ];
-    for (const [{ x, w }, title] of titles) {
-      this.text(title, x, 118, 17, MUTED);
-      ctx.fillStyle = LINE;
-      const from = x + this.widthOf(title, 17) + 12;
-      ctx.fillRect(from, 118, x + w - from, 1.5);
-    }
+    this.title('WAITING', waiting, 118);
+    this.title('RUNNING', running, 118);
+    this.title('USING', targets, 118);
   }
 
-  private count(x: number, value: string, label: string, color: string): void {
+  private title(title: string, { x, w }: { x: number; w: number }, y: number): void {
+    this.text(title, x, y, 17, MUTED);
+    const from = x + this.widthOf(title, 17) + 12;
+    this.ctx.fillStyle = LINE;
+    this.ctx.fillRect(from, y, x + w - from, 1.5);
+  }
+
+  /** Returns where it ends. */
+  private count(x: number, value: string, label: string, color: string): number {
     this.text(value, x, 46, 40, color);
-    this.text(label, x + this.widthOf(value, 40) + 14, 52, 16, MUTED);
+    const after = x + this.widthOf(value, 40) + 14;
+    this.text(label, after, 52, 16, MUTED);
+    return after + this.widthOf(label, 16);
   }
 
   private links(): void {
@@ -523,17 +523,19 @@ export class Scene {
     }
   }
 
-  private plannedColumn(): void {
+  private plannedRows(): void {
+    if (!this.shownPlanned.length) return;
+    const { waiting } = this.columns;
+    this.title('PLANNED', waiting, this.bottom - plannedHeight(this.shownPlanned.length) + 22);
     for (const plan of this.shownPlanned) {
       const place = this.places.get(`plan:${plan.job}`);
       if (!place) continue;
       const left = plan.at - this.now;
-      const soon = left < 10_000;
-      const { x, y, w, h } = place;
-      this.ctx.fillStyle = soon ? GREEN : LINE;
-      this.ctx.fillRect(x, y, 3, h);
-      this.text(plan.job, x + 14, y + 15, 18, soon ? GREEN : TEXT, w - 14);
-      this.text(left > 0 ? `in ${duration(left)}` : 'starting', x + 14, y + 37, 15, MUTED, w - 14);
+      const color = left < 10_000 ? GREEN : MUTED;
+      const time = left > 0 ? `in ${duration(left)}` : 'starting';
+      const y = place.y + place.h / 2;
+      this.text(plan.job, place.x, y, 17, color, place.w - this.widthOf(time, 17) - 20);
+      this.text(time, place.x + place.w, y, 17, color, Infinity, true);
     }
   }
 
@@ -694,7 +696,7 @@ export class Scene {
   }
 
   private tickerLines(): void {
-    const { x } = this.columns.planned;
+    const { x } = this.columns.waiting;
     const top = 1080 - TICKER_HEIGHT;
     this.ctx.fillStyle = LINE;
     this.ctx.fillRect(x, top, this.width - 2 * x, 1.5);
@@ -722,6 +724,11 @@ export class Scene {
     }
     ctx.restore();
   }
+}
+
+/** With its title, 0 if nothing is planned. */
+function plannedHeight(rows: number): number {
+  return rows ? rows * PLANNED_ROW + 44 : 0;
 }
 
 function onCurve(a: Point, b: Point, t: number): Point {

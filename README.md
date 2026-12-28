@@ -8,9 +8,8 @@ runs where, and what it uses.
 Install the plugin and open **Mainframe** in the menu of Jenkins, or `https://your-jenkins/mainframe/`. There is nothing to
 configure, and pipelines stay as they are.
 
-- **Planned:** the next builds by schedule
 - **Waiting:** the longest first, with the reason: no free agent, an approval, or a lock. A dashed line leads to the build
-  that has the lock.
+  that has the lock. Below are the next builds by schedule, if there are any.
 - **Running:** every executor with its build, stage and progress
 - **Using:** what the current steps use: repositories, locks, credentials (only their IDs), registries, Nomad clusters
 
