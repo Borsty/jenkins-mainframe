@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Jenkins Mainframe</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #030806;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #screen {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse at center, transparent 75%, #0005 100%),
+          repeating-linear-gradient(0deg, #0003 0 1px, transparent 1px 3px);
+      }
+      .eco #screen {
+        display: none;
+      }
+      nav {
+        position: fixed;
+        right: 1.6vw;
+        bottom: 1.6vh;
+        display: flex;
+        gap: 8px;
+        transition: opacity 0.4s;
+      }
+      .still nav:not(:focus-within) {
+        opacity: 0;
+      }
+      .still {
+        cursor: none;
+      }
+      button {
+        font:
+          13px ui-monospace,
+          'DejaVu Sans Mono',
+          Menlo,
+          Consolas,
+          monospace;
+        color: #9fe8bd;
+        background: #06140d;
+        border: 1px solid #1f6b43;
+        border-radius: 3px;
+        padding: 6px 12px;
+        cursor: pointer;
+      }
+      button:hover,
+      button:focus-visible {
+        color: #030806;
+        background: #3dff8f;
+        outline: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas role="img" aria-label="Live view of planned, waiting and running builds"></canvas>
+    <div id="screen"></div>
+    <nav>
+      <button id="load" title="Key L"></button>
+      <button id="effects" title="Key E"></button>
+      <button id="fullscreen" title="Key F">fullscreen</button>
+    </nav>
+    <!-- script -->
+  </body>
+</html>

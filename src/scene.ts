@@ -1,0 +1,747 @@
+// Draws the snapshots. Everything is laid out for a height of 1080 and scaled to the screen.
+import type { BuildEvent, BuildNode, Planned, Running, Snapshot, Target, Waiting } from './model.ts';
+
+const GREEN = '#3dff8f';
+const AMBER = '#ffc247';
+const RED = '#ff5566';
+const CYAN = '#4fd8ff';
+const TEXT = '#d2ffe4';
+const MUTED = '#6fae8a';
+const LINE = '#1b5a3a';
+const PANEL = '#07150e';
+
+const FONT = "ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace";
+const TOP = 150;
+const TICKER_LINES = 4;
+const TICKER_HEIGHT = 150;
+const COMET_SECONDS = 0.9;
+
+const EVENT_LOOK: Record<BuildEvent['kind'], { color: string; sign: string }> = {
+  info: { color: MUTED, sign: '·' },
+  waiting: { color: AMBER, sign: '‖' },
+  success: { color: GREEN, sign: '✓' },
+  failure: { color: RED, sign: '✕' },
+  fixed: { color: CYAN, sign: '✓' },
+};
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+interface Point {
+  x: number;
+  y: number;
+}
+interface Place extends Rect {
+  column: 'planned' | 'waiting' | 'running';
+  /** Seconds since it appeared, negative while its comet is still on the way. */
+  age: number;
+}
+interface Comet {
+  from: Point;
+  to: Point;
+  color: string;
+  age: number;
+}
+interface Spark extends Point {
+  vx: number;
+  vy: number;
+  age: number;
+  color: string;
+}
+interface Flash {
+  rect: Rect;
+  color: string;
+  text: string;
+  age: number;
+}
+
+export class Scene {
+  effects = true;
+  private readonly ctx: CanvasRenderingContext2D;
+  private snap!: Snapshot;
+  private received = 0;
+  private time = 0;
+  private width = 1920;
+  private charWidth = 0.6;
+  private readonly places = new Map<string, Place>();
+  private comets: Comet[] = [];
+  private sparks: Spark[] = [];
+  private flashes: Flash[] = [];
+  private ticker: { event: BuildEvent; age: number }[] = [];
+  private lastEvent = -1;
+  private shake = 0;
+  private glitch = 0;
+  private lastShake = -10;
+
+  private readonly canvas: HTMLCanvasElement;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
+  }
+
+  update(snap: Snapshot): void {
+    const first = !this.snap;
+    this.snap = snap;
+    this.received = performance.now();
+    const fresh: typeof this.ticker = [];
+    for (const event of snap.events) {
+      if (event.id <= this.lastEvent) continue;
+      this.lastEvent = event.id;
+      fresh.push({ event, age: first ? 99 : 0 });
+      if (!first) this.celebrate(event);
+    }
+    // When a lot happens at once, results matter more than stage changes.
+    const important = fresh.filter(({ event }) => event.kind !== 'info');
+    const lines = fresh.length > TICKER_LINES && important.length ? important : fresh;
+    this.ticker = [...this.ticker, ...lines].slice(-TICKER_LINES);
+    this.layout(first);
+  }
+
+  draw(seconds: number): void {
+    this.time += seconds;
+    this.resize();
+    this.move(seconds);
+    const { ctx } = this;
+    ctx.fillStyle = '#030806';
+    ctx.fillRect(-20, -20, this.width + 40, 1120);
+    if (this.effects) this.rain();
+    this.header();
+    this.links();
+    this.plannedColumn();
+    this.waitingColumn();
+    this.runningColumn();
+    this.targetColumn();
+    this.overlays();
+    this.tickerLines();
+    if (this.effects && this.glitch > 0) this.tear();
+  }
+
+  // --- state ---
+
+  /** The server's clock, also between two snapshots. */
+  private get now(): number {
+    return this.snap.now + performance.now() - this.received;
+  }
+
+  private resize(): void {
+    const { canvas, ctx } = this;
+    const ratio = devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * ratio);
+    const h = Math.round(canvas.clientHeight * ratio);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    // Narrower than 16:9: keep the width and leave the rest of the height empty.
+    const scale = Math.min(h / 1080, w / 1600);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#030806';
+    ctx.fillRect(0, 0, w, h);
+    const shift = this.effects && this.shake > 0 ? Math.sin(this.time * 90) * 5 * this.shake : 0;
+    ctx.setTransform(scale, 0, 0, scale, shift * scale, (h - 1080 * scale) / 2);
+    const width = w / scale;
+    if (width !== this.width) {
+      this.width = width;
+      this.layout(true);
+    }
+    ctx.textBaseline = 'middle';
+    ctx.font = `100px ${FONT}`;
+    this.charWidth = ctx.measureText('M').width / 100;
+  }
+
+  private celebrate(event: BuildEvent): void {
+    const place = event.build ? this.places.get(event.build) : undefined;
+    const { color, sign } = EVENT_LOOK[event.kind];
+    if (event.kind !== 'success' && event.kind !== 'failure' && event.kind !== 'fixed') return;
+    if (place) {
+      const { x, y, w, h } = place;
+      const text = `${sign} ${event.text}`;
+      this.flashes.push({ rect: { x, y, w, h }, color, text, age: 0 });
+      const count = event.kind === 'success' ? 10 : 46;
+      for (let i = 0; this.effects && i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 60 + Math.random() * 320;
+        const [vx, vy] = [Math.cos(angle) * speed, Math.sin(angle) * speed];
+        this.sparks.push({ x: x + Math.random() * w, y: y + h / 2, vx, vy, age: 0, color });
+      }
+    }
+    // Never more often than every three seconds: flicker can trigger seizures.
+    if (this.time - this.lastShake < 3) return;
+    if (event.kind === 'failure') this.shake = 1;
+    else if (event.kind === 'fixed') this.glitch = 1;
+    else return;
+    this.lastShake = this.time;
+  }
+
+  private move(seconds: number): void {
+    this.shake = Math.max(0, this.shake - seconds * 2.5);
+    this.glitch = Math.max(0, this.glitch - seconds * 2);
+    for (const place of this.places.values()) place.age += seconds;
+    for (const line of this.ticker) line.age += seconds;
+    for (const list of [this.comets, this.sparks, this.flashes]) for (const item of list) item.age += seconds;
+    for (const s of this.sparks) {
+      s.x += s.vx * seconds;
+      s.y += s.vy * seconds;
+      s.vx *= 1 - 2 * seconds;
+      s.vy = s.vy * (1 - 2 * seconds) + 160 * seconds;
+    }
+    this.comets = this.comets.filter((c) => c.age < COMET_SECONDS + 0.3);
+    this.sparks = this.sparks.filter((s) => s.age < 1.2);
+    this.flashes = this.flashes.filter((f) => f.age < 2.2);
+    // Cards slide to their place
+    const pull = 1 - Math.exp(-seconds * 7);
+    for (const [id, target] of this.goals) {
+      const place = this.places.get(id)!;
+      place.x += (target.x - place.x) * pull;
+      place.y += (target.y - place.y) * pull;
+      place.w = target.w;
+      place.h = target.h;
+    }
+  }
+
+  // --- layout ---
+
+  private readonly goals = new Map<string, Rect>();
+  private racks: { node: BuildNode; rect: Rect; slots: Rect[]; dense: boolean }[] = [];
+  private hiddenNodes = 0;
+  private shownWaiting: Waiting[] = [];
+  private shownPlanned: Planned[] = [];
+
+  private get columns() {
+    const w = this.width;
+    const at = (from: number, to: number) => ({ x: w * from, w: w * (to - from) });
+    return {
+      planned: at(0.022, 0.185),
+      waiting: at(0.23, 0.475),
+      running: at(0.535, 0.79),
+      targets: at(0.862, 0.978),
+    };
+  }
+
+  private get bottom(): number {
+    return 1080 - TICKER_HEIGHT - 20;
+  }
+
+  private layout(immediately: boolean): void {
+    if (!this.snap) return;
+    const { planned, waiting, running } = this.columns;
+    const seen = new Map<string, { rect: Rect; column: Place['column']; job: string }>();
+
+    this.shownPlanned = this.snap.planned.slice(0, Math.floor((this.bottom - TOP) / 58));
+    this.shownPlanned.forEach((p, i) =>
+      seen.set(`plan:${p.job}`, {
+        rect: { ...planned, y: TOP + i * 58, h: 48 },
+        column: 'planned',
+        job: p.job,
+      }),
+    );
+
+    const fits = Math.floor((this.bottom - TOP) / 82);
+    const all = this.snap.waiting;
+    this.shownWaiting = all.slice(0, all.length > fits ? fits - 1 : fits);
+    this.shownWaiting.forEach((b, i) =>
+      seen.set(b.id, { rect: { ...waiting, y: TOP + i * 82, h: 72 }, column: 'waiting', job: b.job }),
+    );
+
+    this.layoutRacks(running);
+    for (const rack of this.racks)
+      rack.node.executors.forEach((b, i) => {
+        if (b) seen.set(b.id, { rect: rack.slots[i], column: 'running', job: b.job });
+      });
+
+    this.goals.clear();
+    for (const [id, { rect, column, job }] of seen) {
+      this.goals.set(id, rect);
+      const old = this.places.get(id);
+      if (old && old.column === column) {
+        if (immediately) Object.assign(old, rect);
+        continue;
+      }
+      const place: Place = { ...rect, column, age: immediately ? 9 : 0 };
+      if (!immediately && column !== 'planned') {
+        const from = old ?? this.origin(job, waiting);
+        const color = column === 'waiting' ? AMBER : GREEN;
+        // Back from an executor to the queue: leave on the left side
+        const start = { x: old?.column === 'running' ? from.x : from.x + from.w, y: from.y + from.h / 2 };
+        const end = { x: old?.column === 'running' ? rect.x + rect.w : rect.x, y: rect.y + rect.h / 2 };
+        if (this.effects) {
+          this.comets.push({ from: start, to: end, color, age: 0 });
+          place.age = -COMET_SECONDS;
+        }
+      }
+      this.places.set(id, place);
+    }
+    for (const id of this.places.keys()) if (!seen.has(id)) this.places.delete(id);
+  }
+
+  /** Where a new build comes from: its row in the schedule, or the edge of the queue for a commit. */
+  private origin(job: string, waiting: { x: number }): Rect {
+    const row = this.places.get(`plan:${job}`);
+    return row ?? { x: waiting.x - 60, y: TOP + Math.random() * 400, w: 0, h: 0 };
+  }
+
+  private layoutRacks({ x, w }: { x: number; w: number }): void {
+    const { nodes } = this.snap;
+    const height = this.bottom - TOP;
+    const executors = nodes.reduce((sum, n) => sum + n.executors.length, 0);
+    const slot = Math.min(62, (height - nodes.length * 48) / Math.max(1, executors));
+    this.racks = [];
+    this.hiddenNodes = 0;
+    if (slot >= 44) {
+      let y = TOP;
+      for (const node of nodes) {
+        const h = 34 + node.executors.length * slot;
+        const slots = node.executors.map((_, i) => ({
+          x: x + 8,
+          y: y + 30 + i * slot,
+          w: w - 16,
+          h: slot - 6,
+        }));
+        this.racks.push({ node, rect: { x, y, w, h }, slots, dense: false });
+        y += h + 14;
+      }
+      return;
+    }
+    // Many nodes: one line each
+    const line = Math.max(16, Math.min(44, height / nodes.length));
+    const shown = nodes.slice(0, Math.floor(height / line + 0.001));
+    this.hiddenNodes = nodes.length - shown.length;
+    shown.forEach((node, n) => {
+      const y = TOP + n * line;
+      const cell = (w - 80) / node.executors.length;
+      const slots = node.executors.map((_, i) => ({ x: x + 80 + i * cell, y, w: cell - 5, h: line - 5 }));
+      this.racks.push({ node, rect: { x, y, w, h: line - 5 }, slots, dense: true });
+    });
+  }
+
+  // --- drawing helpers ---
+
+  private text(
+    text: string,
+    x: number,
+    y: number,
+    size: number,
+    color: string,
+    room = Infinity,
+    right = false,
+  ): void {
+    const { ctx } = this;
+    const max = Math.floor(room / (size * this.charWidth) + 0.01);
+    if (max < 2) return;
+    const shown = text.length > max ? text.slice(0, max - 1) + '…' : text;
+    ctx.font = `${size}px ${FONT}`;
+    ctx.fillStyle = color;
+    ctx.textAlign = right ? 'right' : 'left';
+    ctx.fillText(shown, x, y);
+  }
+
+  private widthOf(text: string, size: number): number {
+    return text.length * size * this.charWidth;
+  }
+
+  private box({ x, y, w, h }: Rect, stroke: string, fill = PANEL): void {
+    const { ctx } = this;
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  private alpha(value: number, paint: () => void): void {
+    const { ctx } = this;
+    const before = ctx.globalAlpha;
+    ctx.globalAlpha = before * Math.max(0, Math.min(1, value));
+    paint();
+    ctx.globalAlpha = before;
+  }
+
+  private curve(a: Point, b: Point): void {
+    const bend = Math.max(40, Math.abs(b.x - a.x) / 2);
+    this.ctx.beginPath();
+    this.ctx.moveTo(a.x, a.y);
+    this.ctx.bezierCurveTo(a.x + bend, a.y, b.x - bend, b.y, b.x, b.y);
+  }
+
+  private dot(p: Point, radius: number, color: string): void {
+    const { ctx } = this;
+    ctx.fillStyle = color;
+    this.alpha(0.22, () => {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius * 2.6, 0, 7);
+      ctx.fill();
+    });
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, 7);
+    ctx.fill();
+  }
+
+  // --- parts of the picture ---
+
+  private rain(): void {
+    const busy = this.snap.nodes.flatMap((n) => n.executors).filter(Boolean).length;
+    const strength = busy <= 2 ? 0.17 : 0.06;
+    const words = this.snap.events.map((e) => e.text.split(' ')[0]);
+    if (!words.length) return;
+    const step = 34;
+    const { ctx } = this;
+    ctx.font = `17px ${FONT}`;
+    ctx.fillStyle = GREEN;
+    ctx.textAlign = 'left';
+    for (let i = 0; i * step < this.width; i++) {
+      const word = words[(i * 7) % words.length] + '   ';
+      const speed = 3 + ((i * 37) % 11) * 0.7;
+      const head = (this.time * speed + i * 17) % 75;
+      for (let k = 0; k < 13; k++) {
+        const row = Math.floor(head) - k;
+        if (row < 0) continue;
+        ctx.globalAlpha = strength * (1 - k / 13);
+        ctx.fillText(word[row % word.length], i * step, row * 20);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private header(): void {
+    const { ctx, snap } = this;
+    const { planned, waiting, running, targets } = this.columns;
+    if (this.effects) {
+      ctx.shadowColor = GREEN;
+      ctx.shadowBlur = 24;
+    }
+    this.text('JENKINS//MAINFRAME', planned.x, 48, 34, GREEN);
+    ctx.shadowBlur = 0;
+    const cursor = planned.x + this.widthOf('JENKINS//MAINFRAME ', 34);
+    if (this.time % 1.2 < 0.7) {
+      ctx.fillStyle = GREEN;
+      ctx.fillRect(cursor - 10, 33, 16, 30);
+    }
+
+    const executors = snap.nodes.filter((n) => n.online).flatMap((n) => n.executors);
+    const busy = executors.filter(Boolean).length;
+    this.count(running.x, `${busy}/${executors.length}`, 'executors busy', GREEN);
+    const longest = snap.waiting[0];
+    const note = longest ? `waiting, longest ${duration(this.now - longest.since)}` : 'waiting';
+    this.count(waiting.x + 130, `${snap.waiting.length}`, note, snap.waiting.length ? AMBER : MUTED);
+    const right = targets.x + targets.w;
+    this.text(clock(this.now), right, 42, 34, TEXT, Infinity, true);
+    this.text(`${snap.viewers} watching`, right, 74, 15, MUTED, Infinity, true);
+
+    const titles: [Rect | { x: number; w: number }, string][] = [
+      [planned, 'PLANNED'],
+      [waiting, 'WAITING'],
+      [running, 'RUNNING'],
+      [targets, 'USING'],
+    ];
+    for (const [{ x, w }, title] of titles) {
+      this.text(title, x, 118, 17, MUTED);
+      ctx.fillStyle = LINE;
+      const from = x + this.widthOf(title, 17) + 12;
+      ctx.fillRect(from, 118, x + w - from, 1.5);
+    }
+  }
+
+  private count(x: number, value: string, label: string, color: string): void {
+    this.text(value, x, 46, 40, color);
+    this.text(label, x + this.widthOf(value, 40) + 14, 52, 16, MUTED);
+  }
+
+  private links(): void {
+    const { ctx } = this;
+    const targets = this.targetRects();
+    const flows: { from: Point; to: Point; key: number }[] = [];
+    for (const { node, rect } of this.racks)
+      for (const build of node.executors) {
+        const place = build && this.places.get(build.id);
+        if (!place || place.age < 0) continue;
+        for (const id of build.uses) {
+          const to = targets.get(id);
+          if (!to) continue;
+          const from = { x: Math.max(place.x + place.w, rect.x + rect.w - 8), y: place.y + place.h / 2 };
+          flows.push({ from, to: { x: to.x, y: to.y + to.h / 2 }, key: numberOf(build.id + id) });
+        }
+      }
+    const crowded = flows.length > 25;
+    for (const { from, to, key } of flows) {
+      this.curve(from, to);
+      ctx.strokeStyle = CYAN;
+      this.alpha(crowded ? 0.05 : 0.1, () => {
+        ctx.lineWidth = 9;
+        ctx.stroke();
+      });
+      this.alpha(crowded ? 0.25 : 0.5, () => {
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      if (!this.effects) continue;
+      for (let i = 0; i < (crowded ? 1 : 3); i++) {
+        const t = (this.time * 0.45 + i / 3 + (key % 100) / 100) % 1;
+        this.dot(onCurve(from, to, t), 3, CYAN);
+      }
+    }
+
+    // From a waiting build to the one that has its lock
+    for (const build of this.shownWaiting) {
+      if (build.kind !== 'lock') continue;
+      const [a, b] = [this.places.get(build.id), this.places.get(build.blockedBy[0])];
+      if (!a || !b || a.age < 0 || b.age < 0 || b.column !== 'running') continue;
+      this.curve({ x: a.x + a.w, y: a.y + a.h / 2 }, { x: this.columns.running.x - 4, y: b.y + b.h / 2 });
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 7]);
+      ctx.lineDashOffset = this.effects ? this.time * 22 : 0;
+      this.alpha(0.75, () => ctx.stroke());
+      ctx.setLineDash([]);
+    }
+  }
+
+  private plannedColumn(): void {
+    for (const plan of this.shownPlanned) {
+      const place = this.places.get(`plan:${plan.job}`);
+      if (!place) continue;
+      const left = plan.at - this.now;
+      const soon = left < 10_000;
+      const { x, y, w, h } = place;
+      this.ctx.fillStyle = soon ? GREEN : LINE;
+      this.ctx.fillRect(x, y, 3, h);
+      this.text(plan.job, x + 14, y + 15, 18, soon ? GREEN : TEXT, w - 14);
+      this.text(left > 0 ? `in ${duration(left)}` : 'starting', x + 14, y + 37, 15, MUTED, w - 14);
+    }
+  }
+
+  private waitingColumn(): void {
+    const { waiting } = this.columns;
+    if (!this.snap.waiting.length) this.text('nothing waits', waiting.x, TOP + 20, 18, MUTED);
+    for (const build of this.shownWaiting) {
+      const place = this.places.get(build.id);
+      if (!place || place.age < 0) continue;
+      const { x, y, w } = place;
+      const waited = this.now - build.since;
+      this.alpha(place.age * 4, () => {
+        this.box(place, AMBER, '#141005');
+        if (this.effects) {
+          // The longer it waits, the stronger it pulses
+          const strength = Math.min(1, waited / 90_000) * 0.22;
+          this.ctx.fillStyle = AMBER;
+          this.alpha(strength * (0.5 + 0.5 * Math.sin(this.time * 3)), () =>
+            this.ctx.fillRect(x, y, w, place.h),
+          );
+        }
+        const time = duration(waited);
+        this.text(
+          `‖ ${build.job} #${build.number}`,
+          x + 14,
+          y + 23,
+          20,
+          TEXT,
+          w - 40 - this.widthOf(time, 20),
+        );
+        this.text(time, x + w - 14, y + 23, 20, AMBER, Infinity, true);
+        this.text(build.reason, x + 14, y + 51, 16, AMBER, w - 28);
+      });
+    }
+    const hidden = this.snap.waiting.slice(this.shownWaiting.length);
+    if (!hidden.length) return;
+    const y = TOP + this.shownWaiting.length * 82;
+    this.text(`+ ${hidden.length} more`, waiting.x, y + 18, 20, AMBER);
+    this.text(byFolder(hidden), waiting.x, y + 46, 16, MUTED, waiting.w);
+  }
+
+  private runningColumn(): void {
+    for (const { node, rect, slots, dense } of this.racks) {
+      if (!dense) this.box(rect, node.online ? LINE : '#3a3a3a', '#040d08');
+      const state = node.online ? node.label : 'offline';
+      const y = dense ? rect.y + rect.h / 2 : rect.y + 16;
+      this.text(
+        node.name,
+        rect.x + (dense ? 0 : 10),
+        y,
+        dense ? 14 : 16,
+        node.online ? TEXT : MUTED,
+        dense ? 76 : 300,
+      );
+      if (!dense) this.text(state, rect.x + rect.w - 10, y, 15, MUTED, 200, true);
+      node.executors.forEach((build, i) => {
+        const place = build && this.places.get(build.id);
+        if (build && place && place.age >= 0)
+          this.alpha(place.age * 4, () => this.runningBuild(build, place, dense));
+        else this.idle(slots[i], node.online, dense);
+      });
+    }
+    const { running } = this.columns;
+    if (this.hiddenNodes)
+      this.text(`+ ${this.hiddenNodes} more nodes`, running.x, this.bottom + 8, 15, MUTED);
+  }
+
+  private idle({ x, y, w, h }: Rect, online: boolean, dense: boolean): void {
+    this.ctx.strokeStyle = LINE;
+    this.ctx.lineWidth = 1;
+    this.alpha(online ? 0.6 : 0.25, () => this.ctx.strokeRect(x, y, w, h));
+    if (!dense) this.text(online ? 'idle' : 'offline', x + 12, y + h / 2, 15, '#4d8264');
+  }
+
+  private runningBuild(build: Running, place: Place, dense: boolean): void {
+    const { ctx } = this;
+    const { x, y, w, h } = place;
+    const elapsed = this.now - build.started;
+    const progress = build.estimated ? Math.min(1, elapsed / build.estimated) : 0;
+    const blocks = this.shownWaiting.some((w) => w.kind === 'lock' && w.blockedBy[0] === build.id);
+    this.box(place, blocks ? AMBER : GREEN, '#06180f');
+    ctx.fillStyle = GREEN;
+    this.alpha(0.2, () => ctx.fillRect(x, y, w * progress, h));
+    if (this.effects && progress > 0) {
+      this.alpha(0.55 + 0.45 * Math.sin(this.time * 5), () => ctx.fillRect(x + w * progress - 2, y, 3, h));
+    }
+    if (dense) {
+      if (h >= 14) {
+        const fitting = (w - 10) / (build.job.length * this.charWidth);
+        this.text(build.job, x + 6, y + h / 2, Math.min(14, h - 3, Math.max(11, fitting)), TEXT, w - 10);
+      }
+      return;
+    }
+    const time = duration(elapsed);
+    const taken = this.widthOf(time, 17) + 36;
+    this.text(`▸ ${build.job} #${build.number}`, x + 12, y + h * 0.32, 18, TEXT, w - taken);
+    this.text(time, x + w - 12, y + h * 0.32, 17, GREEN, Infinity, true);
+    this.text(build.stage, x + 12, y + h * 0.73, 15, GREEN, w - 130);
+    if (build.viewers) {
+      this.eye(x + w - 36, y + h * 0.73);
+      this.text(`${build.viewers}`, x + w - 12, y + h * 0.73, 15, CYAN, Infinity, true);
+    }
+  }
+
+  private eye(x: number, y: number): void {
+    const { ctx } = this;
+    ctx.strokeStyle = CYAN;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(x, y, 9, 5, 0, 0, 7);
+    ctx.stroke();
+    ctx.fillStyle = CYAN;
+    ctx.beginPath();
+    ctx.arc(x, y, 2.5, 0, 7);
+    ctx.fill();
+  }
+
+  private targetRects(): Map<string, Rect> {
+    const { x, w } = this.columns.targets;
+    const { targets } = this.snap;
+    const step = Math.min(96, (this.bottom - TOP) / Math.max(1, targets.length));
+    return new Map(targets.map((t, i) => [t.id, { x, y: TOP + i * step, w, h: Math.min(64, step - 6) }]));
+  }
+
+  private targetColumn(): void {
+    const users = new Map<string, number>();
+    for (const node of this.snap.nodes)
+      for (const build of node.executors)
+        for (const id of build?.uses ?? []) users.set(id, (users.get(id) ?? 0) + 1);
+    const rects = this.targetRects();
+    for (const target of this.snap.targets)
+      this.target(target, rects.get(target.id)!, users.get(target.id) ?? 0);
+  }
+
+  private target(target: Target, rect: Rect, users: number): void {
+    const { x, y, w, h } = rect;
+    this.box(rect, users ? CYAN : LINE, users ? '#061620' : PANEL);
+    this.text(target.name, x + 12, y + h * 0.33, 17, users ? TEXT : MUTED, w - 20);
+    this.text(target.kind, x + 12, y + h * 0.72, 14, MUTED, w - 60);
+    if (users) this.text(`×${users}`, x + w - 12, y + h * 0.72, 16, CYAN, Infinity, true);
+  }
+
+  private overlays(): void {
+    const { ctx } = this;
+    for (const { rect, color, text, age } of this.flashes) {
+      this.alpha(Math.min(1, (2.2 - age) * 1.5), () => {
+        this.box(rect, color, '#030806');
+        ctx.fillStyle = color;
+        this.alpha(Math.max(0.15, 0.7 - age), () => ctx.fillRect(rect.x, rect.y, rect.w, rect.h));
+        const size = rect.w < 200 ? Math.min(12, rect.h - 3) : 18;
+        this.text(text, rect.x + 6, rect.y + rect.h / 2 + 1, size, '#ffffff', rect.w - 10);
+      });
+    }
+    for (const { from, to, color, age } of this.comets) {
+      for (let i = 0; i < 16; i++) {
+        const t = age / COMET_SECONDS - i * 0.018;
+        if (t < 0 || t > 1) continue;
+        this.alpha(1 - i / 16, () => this.dot(onCurve(from, to, t * t * (3 - 2 * t)), 6 - i * 0.3, color));
+      }
+    }
+    for (const s of this.sparks) {
+      ctx.fillStyle = s.color;
+      this.alpha(1 - s.age / 1.2, () => ctx.fillRect(s.x, s.y, 4, 4));
+    }
+  }
+
+  private tickerLines(): void {
+    const { x } = this.columns.planned;
+    const top = 1080 - TICKER_HEIGHT;
+    this.ctx.fillStyle = LINE;
+    this.ctx.fillRect(x, top, this.width - 2 * x, 1.5);
+    this.ticker.forEach(({ event, age }, i) => {
+      const { color, sign } = EVENT_LOOK[event.kind];
+      const line = `${clock(event.at)}  ${sign} ${event.text}`;
+      const shown = this.effects ? line.slice(0, Math.ceil(age * 70)) : line;
+      const newest = i === this.ticker.length - 1;
+      this.alpha(newest ? 1 : 0.85, () =>
+        this.text(shown, x, top + 26 + i * 30, 18, color, this.width * 0.8),
+      );
+    });
+  }
+
+  /** Shifts a few strips of the finished picture sideways. */
+  private tear(): void {
+    const { ctx, canvas } = this;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (let i = 0; i < 7; i++) {
+      const h = Math.round(canvas.height * (0.01 + 0.03 * Math.random()));
+      const y = Math.floor(Math.random() * (canvas.height - h));
+      const shift = Math.round((Math.random() - 0.5) * canvas.width * 0.04 * this.glitch);
+      ctx.drawImage(canvas, 0, y, canvas.width, h, shift, y, canvas.width, h);
+    }
+    ctx.restore();
+  }
+}
+
+function onCurve(a: Point, b: Point, t: number): Point {
+  const bend = Math.max(40, Math.abs(b.x - a.x) / 2);
+  const s = 1 - t;
+  const mix = (p0: number, p1: number, p2: number, p3: number) =>
+    s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
+  return { x: mix(a.x, a.x + bend, b.x - bend, b.x), y: mix(a.y, a.y, b.y, b.y) };
+}
+
+function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number) => String(n).padStart(2, '0');
+  return s < 3600
+    ? `${Math.floor(s / 60)}:${two(s % 60)}`
+    : `${Math.floor(s / 3600)} h ${two(Math.floor(s / 60) % 60)} m`;
+}
+
+function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('en-GB');
+}
+
+function numberOf(text: string): number {
+  let sum = 0;
+  for (const c of text) sum = (sum * 31 + c.charCodeAt(0)) % 9973;
+  return sum;
+}
+
+/** "shop 9 · billing 6", most first */
+function byFolder(builds: Waiting[]): string {
+  const counts = new Map<string, number>();
+  for (const { job } of builds) {
+    const folder = job.split('/')[0];
+    counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => `${name} ${n}`)
+    .join(' · ');
+}

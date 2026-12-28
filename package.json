@@ -1,0 +1,19 @@
+{
+  "name": "jenkins-mainframe",
+  "version": "0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "npm run typecheck && node build.ts",
+    "test": "node --test tests/*.test.ts",
+    "format": "prettier --write src tests build.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  },
+  "prettier": { "singleQuote": true, "printWidth": 110 }
+}
