@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the changelog
+        run: |
+          awk -v tag="$GITHUB_REF_NAME" '/^## /{p = $2 == tag; next} p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '^- ' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has nothing about $GITHUB_REF_NAME"; exit 1; }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum mainframe.html > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" mainframe.html SHA256SUMS --verify-tag --notes-file "$RUNNER_TEMP/notes.md"

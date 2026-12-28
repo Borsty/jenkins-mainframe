@@ -18,14 +18,17 @@ With many nodes, each gets one line, and the rest of the queue is counted per fo
 
 ## Try it
 
-Needs Node.js 24 or newer.
+Download `mainframe.html` from the [latest release](https://github.com/Borsty/jenkins-mainframe/releases/latest) and open
+it in a browser. It is a single file and needs no server.
+
+Or build it yourself with Node.js 24 or newer:
 
 ```sh
 npm install
 npm run build
 ```
 
-Then open `dist/mainframe.html` in a browser. It is a single file and needs no server.
+The file is then in `dist/`.
 
 | Key | URL parameter | |
 |---|---|---|
